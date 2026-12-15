@@ -1,9 +1,6 @@
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
-import Quickshell.Widgets
-import Qt.labs.folderlistmodel
-import QtQuick.Dialogs
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Effects
@@ -25,7 +22,17 @@ PanelWindow {
     property bool nightOn: false
     property real brightness: 50
     property real volume: 50
-    property url defaultWallpaper: ""
+    readonly property int viewportX: Math.round(content.x + 2)
+    readonly property int viewportY: Math.round(content.y + 2)
+    readonly property int viewportWidth: Math.max(0, Math.round(canvas.width - 4))
+    readonly property int viewportHeight: Math.max(0, Math.round(canvas.height - 4))
+    function viewportGeometry() {
+        return JSON.stringify({ x: viewportX, y: viewportY, width: viewportWidth, height: viewportHeight, units: "logical", output: screen ? screen.name : "default" })
+    }
+    onViewportXChanged: cutout.requestPaint()
+    onViewportYChanged: cutout.requestPaint()
+    onViewportWidthChanged: cutout.requestPaint()
+    onViewportHeightChanged: cutout.requestPaint()
     property string statusText: "Consultando VInput…"
     property string errorText: ""
     // Override on the QuickSettings instance for another host or streaming client.
@@ -35,12 +42,23 @@ PanelWindow {
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
+    // Keep the viewport click-through while preserving input for open popovers.
+    mask: Region {
+        x: 0; y: 0; width: root.width; height: root.height
+        Region {
+            intersection: Intersection.Subtract
+            x: root.viewportX + 26; y: root.viewportY + 26
+            width: (!root.settingsOpen && !root.powerOpen) ? Math.max(0, root.viewportWidth - 52) : 0
+            height: (!root.settingsOpen && !root.powerOpen) ? Math.max(0, root.viewportHeight - 52) : 0
+        }
+    }
     visible: isOpen || closeDelay.running
     onIsOpenChanged: {
         if (isOpen) {
             closeDelay.stop()
             errorText = ""
             refresh()
+            console.info("Viewport (logical): " + viewportGeometry())
             if (!vinputWatch.running) vinputWatch.running = true
         } else {
             vinputWatch.running = false
@@ -108,32 +126,39 @@ PanelWindow {
     Process { id: volumeRead; command: ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]; stdout: StdioCollector { onStreamFinished: { let m = text.match(/Volume:\s*([0-9.]+)/); if (m) root.volume = Math.round(Number(m[1]) * 100) } } }
     Process { id: nightCheck; command: ["sh", "-c", "command -v wlsunset >/dev/null || exit; if pgrep -x wlsunset >/dev/null; then echo on; else echo off; fi"]; stdout: StdioCollector { onStreamFinished: { root.nightAvailable = text.trim().length > 0; root.nightOn = text.trim() === "on" } } }
 
-    Loader {
-        active: root.isOpen && Theme.wallpaperPath === ""
-        sourceComponent: Component {
-            FolderListModel {
-                folder: "file://" + Quickshell.env("HOME") + "/Pictures/Wallpapers"
-                nameFilters: ["*.jpg", "*.jpeg", "*.png", "*.webp", "*.JPG", "*.JPEG", "*.PNG", "*.WEBP"]
-                showDirs: false
-                sortField: FolderListModel.Name
-                onStatusChanged: if (status === FolderListModel.Ready) root.defaultWallpaper = count > 0 ? get(0, "fileUrl") : ""
-                onCountChanged: if (status === FolderListModel.Ready) root.defaultWallpaper = count > 0 ? get(0, "fileUrl") : ""
+    Item {
+        anchors.fill: parent
+        Canvas {
+            id: cutout
+            anchors.fill: parent
+            opacity: root.isOpen ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 280 } }
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+            onPaint: {
+                let ctx = getContext("2d")
+                ctx.reset()
+                ctx.fillStyle = "#101218"
+                ctx.fillRect(0, 0, width, height)
+                let x = root.viewportX, y = root.viewportY
+                let w = root.viewportWidth, h = root.viewportHeight
+                let r = Math.min(26, w / 2, h / 2)
+                ctx.globalCompositeOperation = "destination-out"
+                ctx.beginPath()
+                ctx.moveTo(x + r, y)
+                ctx.lineTo(x + w - r, y)
+                ctx.quadraticCurveTo(x + w, y, x + w, y + r)
+                ctx.lineTo(x + w, y + h - r)
+                ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h)
+                ctx.lineTo(x + r, y + h)
+                ctx.quadraticCurveTo(x, y + h, x, y + h - r)
+                ctx.lineTo(x, y + r)
+                ctx.quadraticCurveTo(x, y, x + r, y)
+                ctx.closePath()
+                ctx.fill()
+                ctx.globalCompositeOperation = "source-over"
             }
         }
-    }
-    FileDialog {
-        id: wallpaperPicker
-        title: "Elegir fondo de pantalla"
-        currentFolder: "file://" + Quickshell.env("HOME") + "/Pictures/Wallpapers"
-        nameFilters: ["Imágenes (*.png *.jpg *.jpeg *.webp)"]
-        onAccepted: { Theme.wallpaperPath = selectedFile.toString(); Theme.save() }
-    }
-    Rectangle {
-        anchors.fill: parent
-        color: "#b3000000"
-        opacity: root.isOpen ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 280 } }
-        MouseArea { anchors.fill: parent; onClicked: root.isOpen = false }
         Item {
             id: content
             anchors.fill: parent
@@ -151,35 +176,10 @@ PanelWindow {
                 radius: 28
                 border.width: 2
                 border.color: Qt.alpha(ColorService.accent, 0.75)
-                color: Qt.alpha(ColorService.bgSurface, 0.94)
-                Behavior on color { ColorAnimation { duration: 240 } }
-                ClippingRectangle {
-                    anchors.fill: parent
-                    anchors.margins: 2
-                    radius: 26
-                    color: ColorService.bgSurface
-                    Rectangle {
-                        anchors.fill: parent
-                        gradient: Gradient {
-                            GradientStop { position: 0; color: ColorService.bgSurface }
-                            GradientStop { position: 1; color: ColorService.accentDim }
-                        }
-                    }
-                    Image {
-                        anchors.fill: parent
-                        source: Theme.wallpaperPath !== "" ? Theme.wallpaperPath : root.defaultWallpaper
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        cache: true
-                        sourceSize.width: Math.max(1, Math.ceil(width))
-                        sourceSize.height: Math.max(1, Math.ceil(height))
-                    }
-                    Rectangle { anchors.fill: parent; color: "#38000000" }
-                }
-                MouseArea { anchors.fill: parent }
+                color: "transparent"
                 Rectangle {
                     anchors { left: parent.left; bottom: parent.bottom; margins: 24 }
-                    width: parent.width - 48
+                    width: Math.min(statusLabel.implicitWidth + 56, parent.width - 48)
                     height: 64; radius: 20; color: ColorService.bgBase
                     Rectangle { anchors { left: parent.left; verticalCenter: parent.verticalCenter; leftMargin: 12 } width: Math.min(statusLabel.implicitWidth + 32, parent.width - 24); height: 42; radius: 21; color: ColorService.bgElevated
                         Text { id: statusLabel; anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 16; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: root.statusText; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 14 }
@@ -232,10 +232,6 @@ PanelWindow {
                                     MouseArea { anchors.fill: parent; onClicked: { Theme.accentColor = parent.modelData; Theme.save() } }
                                 }
                             }
-                        }
-                        RowLayout { Layout.fillWidth: true
-                            Pill { label: "Elegir fondo"; onClicked: wallpaperPicker.open() }
-                            Pill { visible: Theme.wallpaperPath !== ""; label: "Restablecer"; onClicked: { Theme.wallpaperPath = ""; Theme.save() } }
                         }
                         RowLayout { Layout.fillWidth: true
                             Text { visible: root.nightAvailable; text: "Luz nocturna"; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 13 }
