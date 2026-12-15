@@ -29,6 +29,8 @@ PanelWindow {
     property bool brightnessAvailable: true
     property real brightness: 50
     property real volume: 50
+    readonly property color frameColor: Qt.tint(ColorService.bgBase, Qt.alpha(ColorService.accent, 0.16))
+    onFrameColorChanged: cutout.requestPaint()
     readonly property int viewportX: Math.round(content.x + 2)
     readonly property int viewportY: Math.round(content.y + 2)
     readonly property int viewportWidth: Math.max(0, Math.round(canvas.width - 4))
@@ -50,6 +52,13 @@ PanelWindow {
     property var displayDraft: ({})
     property bool disconnectPending: false
     property string displayConfigMessage: ""
+    readonly property var fieldLabels: ({
+        resolution: "Resolución y frecuencia", fps: "Cuadros por segundo", bitrate_kbps: "Bitrate (kbps)",
+        codec: "Códec de vídeo", video_decoder: "Decodificador", vsync: "Sincronización vertical",
+        display_mode: "Modo de pantalla", absolute_mouse: "Ratón absoluto", audio: "Audio",
+        scale: "Escala", position: "Posición X Y", server_ip: "IP principal", fallback_ip: "IP alternativa",
+        base_port: "Puerto de Sunshine", control_port: "Puerto de control"
+    })
     readonly property var displayFields: ["resolution", "fps", "bitrate_kbps", "codec", "video_decoder", "vsync", "display_mode", "absolute_mouse", "audio", "scale", "position", "server_ip", "fallback_ip", "base_port", "control_port"]
     function loadDisplayConfig() {
         try {
@@ -274,6 +283,16 @@ PanelWindow {
             if (root.isOpen && !monitorStatus.running) monitorStatus.running = true
         }
     }
+    Process {
+        id: terminalCheck
+        command: ["sh", "-c", "command -v foot >/dev/null 2>&1"]
+        onExited: function(code) {
+            if (code !== 0) { root.errorText = "No se encontró foot. Instálalo para abrir la terminal."; return }
+            // The overlay is above normal windows; hide it so foot is visible.
+            root.controller.hudOpen = false
+            Quickshell.execDetached(["foot"])
+        }
+    }
     Process { id: brightRead; command: ["sh", "-c", "command -v brightnessctl >/dev/null 2>&1 || exit 127; exec brightnessctl -m"]; onExited: function(code) { if (code === 127) root.brightnessAvailable = false }; stdout: StdioCollector { onStreamFinished: { let a = text.trim().split(","); if (a.length > 3 && !isNaN(parseInt(a[3]))) root.brightness = parseInt(a[3]) } } }
     Process { id: volumeRead; command: ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]; stdout: StdioCollector { onStreamFinished: { let m = text.match(/Volume:\s*([0-9.]+)/); if (m) root.volume = Math.round(Number(m[1]) * 100) } } }
     Process { id: nightCheck; command: ["sh", "-c", "command -v wlsunset >/dev/null || exit; if pgrep -x wlsunset >/dev/null; then echo on; else echo off; fi"]; stdout: StdioCollector { onStreamFinished: { root.nightAvailable = text.trim().length > 0; root.nightOn = text.trim() === "on" } } }
@@ -297,7 +316,7 @@ PanelWindow {
             onPaint: {
                 let ctx = getContext("2d")
                 ctx.reset()
-                ctx.fillStyle = "rgba(16, 18, 24, " + Math.max(0, Math.min(1, Theme.frameOpacity)) + ")"
+                ctx.fillStyle = Qt.rgba(root.frameColor.r, root.frameColor.g, root.frameColor.b, Math.max(0, Math.min(1, Theme.frameOpacity)))
                 ctx.fillRect(0, 0, width, height)
                 // Paint the cutout once per geometry change; the scene graph
                 // transforms the cached texture during the opening animation.
@@ -383,10 +402,18 @@ PanelWindow {
                         QsSlider { enabled: root.brightnessAvailable; opacity: enabled ? 1 : 0.45; iconOn: "☀"; iconOff: "☀"; value: root.brightness; onSliderMoved: v => { root.brightness = Math.max(1, v); Quickshell.execDetached(["brightnessctl", "set", Math.round(root.brightness) + "%"]) } }
                         QsSlider { iconOn: "♪"; iconOff: "♪"; value: root.volume; onSliderMoved: v => { root.volume = v; Quickshell.execDetached(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", Math.round(v) + "%"]) } }
                         Text { text: "MONITOR"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
-                        RowLayout { Layout.fillWidth: true
-                            Text { Layout.fillWidth: true; text: monitorPair.running ? "Emparejando…" : root.monitorState; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 12 }
-                            Pill { icon: "link"; enabled: !monitorPair.running && !controller.stream.running; opacity: enabled ? 1 : 0.45; label: "Emparejar"; onClicked: { root.errorText = ""; monitorPair.running = true } }
-                            Pill { icon: "tune"; label: "Pantalla"; onClicked: root.loadDisplayConfig() }
+                        Rectangle {
+                            Layout.fillWidth: true; implicitHeight: monitorInfo.implicitHeight + 24; radius: 18; color: ColorService.bgElevated
+                            ColumnLayout {
+                                id: monitorInfo; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 } spacing: 10
+                                Text { Layout.fillWidth: true; text: monitorPair.running ? "Emparejando…" : root.monitorState; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 13; elide: Text.ElideRight }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 8
+                                    Pill { icon: "link"; enabled: !monitorPair.running && !controller.stream.running; opacity: enabled ? 1 : 0.45; label: "Emparejar"; onClicked: { root.errorText = ""; monitorPair.running = true } }
+                                    Pill { icon: "tune"; label: "Pantalla"; onClicked: root.loadDisplayConfig() }
+                                    Item { Layout.fillWidth: true }
+                                }
+                            }
                         }
                         Text { text: "APARIENCIA"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
                         RowLayout { Layout.fillWidth: true
@@ -420,7 +447,7 @@ PanelWindow {
                             Text { visible: root.nightAvailable; text: "Luz nocturna"; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 13 }
                             M3Switch { visible: root.nightAvailable; checked: root.nightOn; onToggled: { if (root.nightOn) Quickshell.execDetached(["pkill", "-x", "wlsunset"]); else Quickshell.execDetached(["wlsunset", "-t", "4500", "-T", "6500"]); root.nightOn = !root.nightOn } }
                             Item { Layout.fillWidth: true }
-                            Pill { icon: "terminal"; label: "Terminal"; onClicked: Quickshell.execDetached(["foot"]) }
+                            Pill { icon: "terminal"; label: "Terminal"; enabled: !terminalCheck.running; onClicked: { root.errorText = ""; terminalCheck.running = true } }
                         }
                         }
                     }
@@ -442,19 +469,35 @@ PanelWindow {
                             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
                             contentWidth: availableWidth
                             ColumnLayout {
-                                width: parent.width; spacing: 7
+                                width: parent.width; spacing: 9
+                                Text { Layout.fillWidth: true; text: "Los cambios se aplican al iniciar la próxima conexión."; wrapMode: Text.Wrap; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 12; Layout.bottomMargin: 4 }
                                 Repeater {
                                     model: root.displayFields
-                                    delegate: RowLayout {
+                                    delegate: Rectangle {
+                                        id: fieldCard
                                         required property string modelData
                                         Layout.fillWidth: true
-                                        Text { Layout.preferredWidth: 115; text: modelData; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 12; elide: Text.ElideRight }
-                                        TextField {
-                                            Layout.fillWidth: true; selectByMouse: true
-                                            text: root.displayDraft[modelData] === undefined ? "" : String(root.displayDraft[modelData])
-                                            color: ColorService.textPrimary
-                                            background: Rectangle { color: ColorService.bgElevated; radius: 10 }
-                                            onTextEdited: { root.displayDraft[modelData] = text }
+                                        implicitHeight: fieldLayout.implicitHeight + 22
+                                        radius: 16
+                                        color: ColorService.bgElevated
+                                        ColumnLayout {
+                                            id: fieldLayout
+                                            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 11 }
+                                            spacing: 6
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                Text { Layout.fillWidth: true; text: root.fieldLabels[fieldCard.modelData] || fieldCard.modelData; color: ColorService.textPrimary; font.family: Theme.fontMain; font.bold: true; font.pixelSize: 13; elide: Text.ElideRight }
+                                                Text { text: fieldCard.modelData; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 10 }
+                                            }
+                                            TextField {
+                                                Layout.fillWidth: true; implicitHeight: 40; selectByMouse: true
+                                                text: root.displayDraft[fieldCard.modelData] === undefined ? "" : String(root.displayDraft[fieldCard.modelData])
+                                                color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 13
+                                                placeholderText: ["vsync", "absolute_mouse", "audio"].includes(fieldCard.modelData) ? "true / false" : ""
+                                                leftPadding: 12; rightPadding: 12
+                                                background: Rectangle { color: ColorService.bgBase; radius: 11; border.width: parent.activeFocus ? 2 : 1; border.color: parent.activeFocus ? ColorService.accent : ColorService.outline }
+                                                onTextEdited: { root.displayDraft[fieldCard.modelData] = text }
+                                            }
                                         }
                                     }
                                 }

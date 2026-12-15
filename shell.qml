@@ -4,6 +4,7 @@ import Quickshell.Wayland
 import QtQuick
 import Qt.labs.folderlistmodel
 import "quicksettings"
+import "services"
 
 Scope {
     id: shell
@@ -50,7 +51,7 @@ Scope {
             WlrLayershell.layer: WlrLayer.Background
             exclusionMode: ExclusionMode.Ignore
             mask: Region { }
-            color: "#101218"
+            color: ColorService.bgBase
             FolderListModel {
                 id: wallpapers
                 folder: "file://" + Quickshell.env("HOME") + "/Pictures/Wallpapers"
@@ -61,8 +62,8 @@ Scope {
             Rectangle {
                 anchors.fill: parent
                 gradient: Gradient {
-                    GradientStop { position: 0; color: "#181f32" }
-                    GradientStop { position: 1; color: "#33304e" }
+                    GradientStop { position: 0; color: Qt.tint(ColorService.bgBase, Qt.alpha(ColorService.accent, 0.12)) }
+                    GradientStop { position: 1; color: Qt.tint(ColorService.bgSurface, Qt.alpha(ColorService.accent, 0.28)) }
                 }
                 Image {
                     anchors.fill: parent
