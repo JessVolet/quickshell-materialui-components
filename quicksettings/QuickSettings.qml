@@ -3,6 +3,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Effects
 import QtQuick.Layouts
 import ".."
@@ -11,13 +12,14 @@ import "../components"
 
 PanelWindow {
     id: root
+    required property var controller
     property bool isOpen: false
     property bool settingsOpen: false
     property bool powerOpen: false
     property bool vinputAvailable: false
     property bool vinputPaused: false
     property bool vinputConnected: false
-    property real buttonSize: Math.max(64, Math.min(112 * Theme.uiScale, content.width * 0.18 * 0.65, (content.height - 120) / 4 - 24))
+    property real buttonSize: Math.max(64, Math.min(104 * Theme.uiScale, content.width * 0.18 * 0.65, (content.height - 120) / 4 - 24))
     property bool nightAvailable: false
     property bool nightOn: false
     property bool brightnessAvailable: true
@@ -36,7 +38,7 @@ PanelWindow {
     onViewportHeightChanged: { cutout.requestPaint(); if (isOpen) geometryLog.restart() }
     property string statusText: "Consultando VInput…"
     property string errorText: ""
-    property bool monitorStopping: false
+    readonly property bool monitorStopping: controller.monitorStopping
     property string monitorState: "Estado desconocido"
     property bool displayConfigOpen: false
     property var displayDraft: ({})
@@ -77,10 +79,9 @@ PanelWindow {
         } catch (e) { displayConfigMessage = "No se guardó: " + e.message }
     }
     function disconnectClient() {
-        if (monitorStream.running) {
+        if (controller.stream.running) {
             disconnectPending = true
-            monitorStopping = true
-            monitorStream.signal(15)
+            controller.stopStream()
         } else if (vinputAvailable) {
             vinputDisconnect.running = true
         } else {
@@ -94,19 +95,18 @@ PanelWindow {
     WlrLayershell.layer: WlrLayer.Overlay
     // Keep the viewport click-through while preserving input for open popovers.
     mask: Region {
-        x: 0; y: 0; width: root.width; height: root.height
-        Region {
-            intersection: Intersection.Subtract
-            x: root.viewportX + 26; y: root.viewportY + 26
-            width: (!root.settingsOpen && !root.powerOpen) ? Math.max(0, root.viewportWidth - 52) : 0
-            height: (!root.settingsOpen && !root.powerOpen) ? Math.max(0, root.viewportHeight - 52) : 0
-        }
+        x: Math.round(content.x + canvas.width); y: 0
+        width: Math.max(0, Math.ceil(root.width - x)); height: root.height
+        Region { x: Math.round(content.x + 24); y: Math.round(content.y + canvas.height - 88); width: Math.ceil(statusBar.width); height: 64 }
+        Region { x: Math.round(content.x + settingsPopup.x); y: Math.round(content.y + settingsPopup.y); width: root.settingsOpen ? Math.ceil(settingsPopup.width) : 0; height: root.settingsOpen ? Math.ceil(settingsPopup.height) : 0 }
+        Region { x: Math.round(content.x + displayConfigPanel.x); y: Math.round(content.y + displayConfigPanel.y); width: root.settingsOpen && root.displayConfigOpen ? Math.ceil(displayConfigPanel.width) : 0; height: root.settingsOpen && root.displayConfigOpen ? Math.ceil(displayConfigPanel.height) : 0 }
     }
     visible: isOpen || closeDelay.running
     onIsOpenChanged: {
         if (isOpen) {
             closeDelay.stop()
-            errorText = ""
+            errorText = controller.monitorError
+            controller.monitorError = ""
             brightnessAvailable = true
             refresh()
             geometryLog.restart()
@@ -190,7 +190,7 @@ PanelWindow {
         command: ["systemctl", "is-active", "vinput-client.service"]
         stdout: StdioCollector { id: serviceCheckOutput }
         onExited: function(code) {
-            if (code === 3 && (serviceCheckOutput.text.trim() === "inactive" || serviceCheckOutput.text.trim() === "failed")) { root.isOpen = false; clientStart.running = true }
+            if (code === 3 && (serviceCheckOutput.text.trim() === "inactive" || serviceCheckOutput.text.trim() === "failed")) { root.controller.keepHud = true; root.controller.hudOpen = false; clientStart.running = true }
             else root.errorText = "El servicio no está detenido o no se pudo consultar; revisa /run/vinput/client.sock"
         }
     }
@@ -199,7 +199,8 @@ PanelWindow {
         command: ["pkexec", "systemctl", "start", "vinput-client.service"]
         stderr: StdioCollector { id: clientStartError }
         onExited: function(code) {
-            root.isOpen = true
+            root.controller.hudOpen = true
+            root.controller.keepHud = false
             if (code !== 0) root.errorText = "No se pudo iniciar el cliente: " + (clientStartError.text.trim() || "autorización cancelada o servicio no disponible")
             else { root.statusText = "Conectando con VInput…"; if (root.isOpen && !vinputWatch.running) vinputWatch.running = true }
         }
@@ -214,20 +215,10 @@ PanelWindow {
             else if (!root.errorText) root.statusText = "Cliente VInput desconectado"
         }
     }
-    Process {
-        id: monitorStream
-        command: ["vinput", "display", "connect"]
-        stderr: StdioCollector { id: monitorError }
-        onExited: function(code) {
-            let stopped = root.monitorStopping
-            root.monitorStopping = false
-            if (root.disconnectPending) { root.disconnectPending = false; if (root.vinputAvailable) vinputDisconnect.running = true; else root.errorText = "Monitor detenido; socket del cliente no disponible" }
-            if (code !== 0 && !stopped) {
-                root.isOpen = true
-                root.errorText = "No se pudo iniciar el monitor: " + (monitorError.text.trim() || "revisa la conexión con ASUS")
-            }
-            if (root.isOpen && !monitorStatus.running) monitorStatus.running = true
-        }
+    function streamFinished(code, stopped) {
+        if (disconnectPending) { disconnectPending = false; if (vinputAvailable) vinputDisconnect.running = true; else errorText = "Monitor detenido; socket del cliente no disponible" }
+        if (code !== 0 && !stopped) { controller.hudOpen = true; errorText = "No se pudo iniciar el monitor" }
+        if (isOpen && !monitorStatus.running) monitorStatus.running = true
     }
     Process {
         id: monitorStatus
@@ -254,6 +245,13 @@ PanelWindow {
     Process { id: volumeRead; command: ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]; stdout: StdioCollector { onStreamFinished: { let m = text.match(/Volume:\s*([0-9.]+)/); if (m) root.volume = Math.round(Number(m[1]) * 100) } } }
     Process { id: nightCheck; command: ["sh", "-c", "command -v wlsunset >/dev/null || exit; if pgrep -x wlsunset >/dev/null; then echo on; else echo off; fi"]; stdout: StdioCollector { onStreamFinished: { root.nightAvailable = text.trim().length > 0; root.nightOn = text.trim() === "on" } } }
 
+    FileDialog {
+        id: wallpaperPicker
+        title: "Elegir fondo de pantalla"
+        currentFolder: "file://" + Quickshell.env("HOME") + "/Pictures/Wallpapers"
+        nameFilters: ["Imágenes (*.png *.jpg *.jpeg *.webp)"]
+        onAccepted: { Theme.wallpaperPath = selectedFile.toString(); Theme.save() }
+    }
     Item {
         anchors.fill: parent
         Canvas {
@@ -306,6 +304,7 @@ PanelWindow {
                 border.color: Qt.alpha(ColorService.accent, 0.75)
                 color: "transparent"
                 Rectangle {
+                    id: statusBar
                     anchors { left: parent.left; bottom: parent.bottom; margins: 24 }
                     width: Math.min(statusLabel.implicitWidth + 56, parent.width - 48)
                     height: 64; radius: 20; color: ColorService.bgBase
@@ -317,7 +316,11 @@ PanelWindow {
                     id: settingsPopup
                     x: parent.width - width - 20
                     y: Math.max(16, Math.min(parent.height - height - 16, settingsButton.mapToItem(canvas, 0, settingsButton.height / 2).y - height / 2))
-                    width: Math.min(parent.width - 32, 460); height: Math.min(parent.height - 32, settingsColumn.implicitHeight + 48)
+                    implicitWidth: root.settingsOpen ? Math.min(parent.width - 32, 460) : 104
+                    implicitHeight: root.settingsOpen ? Math.min(parent.height - 32, settingsColumn.implicitHeight + 48) : 104
+                    width: implicitWidth; height: implicitHeight
+                    Behavior on implicitWidth { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
+                    Behavior on implicitHeight { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
                     visible: opacity > 0
                     opacity: root.settingsOpen ? 1 : 0
                     enabled: root.settingsOpen
@@ -326,7 +329,9 @@ PanelWindow {
                         Scale { origin.x: settingsPopup.width; origin.y: settingsPopup.height / 2; xScale: root.settingsOpen ? 1 : 0.85; yScale: xScale; Behavior on xScale { NumberAnimation { duration: 240; easing.type: Easing.OutBack } } },
                         Translate { x: root.settingsOpen ? 0 : 16; Behavior on x { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } } }
                     ]
-                    radius: 28; color: ColorService.bgBase; border.width: 1; border.color: ColorService.outline
+                    radius: root.settingsOpen ? 28 : 32; color: root.settingsOpen ? ColorService.bgBase : ColorService.accentDim; border.width: 1; border.color: ColorService.outline
+                    Behavior on radius { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
+                    Behavior on color { ColorAnimation { duration: 320 } }
                     MouseArea { anchors.fill: parent }
                     ColumnLayout {
                         id: settingsColumn
@@ -341,9 +346,10 @@ PanelWindow {
                         QsSlider { iconOn: "♪"; iconOff: "♪"; value: root.volume; onSliderMoved: v => { root.volume = v; Quickshell.execDetached(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", Math.round(v) + "%"]) } }
                         RowLayout { Layout.fillWidth: true
                             Text { Layout.fillWidth: true; text: monitorPair.running ? "Emparejando…" : root.monitorState; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 12 }
-                            Pill { enabled: !monitorPair.running && !monitorStream.running; opacity: enabled ? 1 : 0.45; label: "Emparejar monitor"; onClicked: { root.errorText = ""; monitorPair.running = true } }
+                            Pill { enabled: !monitorPair.running && !controller.stream.running; opacity: enabled ? 1 : 0.45; label: "Emparejar monitor"; onClicked: { root.errorText = ""; monitorPair.running = true } }
                             Pill { label: "Pantalla"; onClicked: root.loadDisplayConfig() }
                         }
+                        RowLayout { Pill { label: "Elegir fondo"; onClicked: wallpaperPicker.open() } Pill { label: "Restablecer fondo"; onClicked: { Theme.wallpaperPath = ""; Theme.save() } } }
                         Text { text: "APARIENCIA"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
                         RowLayout { Layout.fillWidth: true
                             Text { text: "Tema oscuro"; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 13; Layout.fillWidth: true }
@@ -413,36 +419,38 @@ PanelWindow {
                         Pill { label: "Guardar"; onClicked: root.saveDisplayConfig() }
                     }
                 }
+                Text { anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 24; bottomMargin: 100 } visible: root.errorText !== ""; text: root.errorText; wrapMode: Text.Wrap; color: ColorService.danger; font.family: Theme.fontMain }
+            }
+            Column {
+                move: Transition { NumberAnimation { properties: "y"; duration: 320; easing.type: Easing.OutExpo } }
+                anchors { left: canvas.right; right: parent.right; verticalCenter: parent.verticalCenter }
+                spacing: Math.max(4, Math.min(24, (parent.height - 4 * (root.buttonSize + 26) - 40) / 5))
+                Fab { anchors.horizontalCenter: parent.horizontalCenter; active: root.vinputConnected; icon: root.vinputPaused ? "link" : "link_off"; label: !root.vinputAvailable ? "Iniciar cliente" : (root.vinputPaused ? "Reanudar" : "Pausar"); enabled: !vinputToggle.running && !clientStart.running && !serviceCheck.running; onClicked: { root.errorText = ""; if (root.vinputAvailable) vinputToggle.running = true; else serviceCheck.running = true } }
+                Fab { anchors.horizontalCenter: parent.horizontalCenter; active: controller.stream.running; enabled: !root.monitorStopping && !monitorPair.running; icon: "desktop_windows"; label: root.monitorStopping ? "Cerrando…" : (controller.stream.running ? "Detener monitor" : "Monitor"); onClicked: { root.errorText = ""; if (controller.stream.running) { root.controller.stopStream() } else { controller.stream.running = true; root.controller.hudOpen = false } } }
+                Fab { id: powerButton; active: root.powerOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "power_settings_new"; label: "Power"; onClicked: { root.powerOpen = !root.powerOpen; root.settingsOpen = false } }
                 Rectangle {
-                    id: powerPopup
-                    x: parent.width - width - 20
-                    y: Math.max(16, Math.min(parent.height - height - 16, powerButton.mapToItem(canvas, 0, powerButton.height / 2).y - height / 2))
-                    visible: opacity > 0
-                    enabled: root.powerOpen
-                    opacity: root.powerOpen ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-                    transform: [
-                        Scale { origin.x: powerPopup.width; origin.y: powerPopup.height / 2; xScale: root.powerOpen ? 1 : 0.85; yScale: xScale; Behavior on xScale { NumberAnimation { duration: 240; easing.type: Easing.OutBack } } },
-                        Translate { x: root.powerOpen ? 0 : 16; Behavior on x { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } } }
-                    ]
-                    width: powerRow.implicitWidth + 24; height: 62; radius: 24; color: ColorService.bgBase; border.color: ColorService.outline; border.width: 1
-                    RowLayout { id: powerRow; anchors.centerIn: parent; spacing: 8
-                        Pill { enabled: !root.disconnectPending && !vinputDisconnect.running; label: "Desconectar VInput"; onClicked: { root.errorText = ""; root.disconnectClient(); root.powerOpen = false } }
+                    id: powerCard
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: root.powerOpen ? Math.min(parent.width - 8, 190) : root.buttonSize
+                    height: root.powerOpen ? powerActions.implicitHeight + 24 : 0
+                    radius: root.powerOpen ? 24 : 32
+                    color: root.powerOpen ? ColorService.bgElevated : ColorService.accentDim
+                    opacity: root.powerOpen ? 1 : 0; visible: height > 0; clip: true
+                    Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
+                    Behavior on height { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
+                    Behavior on radius { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
+                    Behavior on color { ColorAnimation { duration: 320 } }
+                    Behavior on opacity { NumberAnimation { duration: 220 } }
+                    Column {
+                        id: powerActions; anchors.centerIn: parent; spacing: 4
+                        Pill { label: "Desconectar VInput"; onClicked: { root.errorText = ""; root.disconnectClient(); root.powerOpen = false } }
                         Pill { label: "Restart"; onClicked: Quickshell.execDetached(["systemctl", "reboot"]) }
                         Pill { label: "Power off"; onClicked: Quickshell.execDetached(["systemctl", "poweroff"]) }
                         Pill { label: "Suspend"; onClicked: Quickshell.execDetached(["systemctl", "suspend"]) }
                     }
                 }
-                Text { anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 24; bottomMargin: 100 } visible: root.errorText !== ""; text: root.errorText; wrapMode: Text.Wrap; color: ColorService.danger; font.family: Theme.fontMain }
-            }
-            Column {
-                anchors { left: canvas.right; right: parent.right; verticalCenter: parent.verticalCenter }
-                spacing: Math.max(4, Math.min(24, (parent.height - 4 * (root.buttonSize + 26) - 40) / 5))
-                Fab { anchors.horizontalCenter: parent.horizontalCenter; active: root.vinputConnected; icon: root.vinputPaused ? "link" : "link_off"; label: !root.vinputAvailable ? "Iniciar cliente" : (root.vinputPaused ? "Reanudar" : "Pausar"); enabled: !vinputToggle.running && !clientStart.running && !serviceCheck.running; onClicked: { root.errorText = ""; if (root.vinputAvailable) vinputToggle.running = true; else serviceCheck.running = true } }
-                Fab { anchors.horizontalCenter: parent.horizontalCenter; active: monitorStream.running; enabled: !root.monitorStopping && !monitorPair.running; icon: "desktop_windows"; label: root.monitorStopping ? "Cerrando…" : (monitorStream.running ? "Detener monitor" : "Monitor"); onClicked: { root.errorText = ""; if (monitorStream.running) { root.monitorStopping = true; monitorStream.signal(15) } else { monitorStream.running = true; root.isOpen = false } } }
-                Fab { id: powerButton; active: root.powerOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "power_settings_new"; label: "Power"; onClicked: { root.powerOpen = !root.powerOpen; root.settingsOpen = false } }
                 Fab { id: settingsButton; active: root.settingsOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "settings"; label: "Configuraciones"; onClicked: { root.settingsOpen = !root.settingsOpen; root.powerOpen = false } }
-                Pill { anchors.horizontalCenter: parent.horizontalCenter; label: "Cerrar menú"; onClicked: root.isOpen = false }
+                Pill { anchors.horizontalCenter: parent.horizontalCenter; label: "Cerrar menú"; onClicked: root.controller.hudOpen = false }
             }
         }
     }
@@ -462,7 +470,7 @@ PanelWindow {
         signal clicked()
         width: Math.max(root.buttonSize, 140 * Theme.uiScale); height: root.buttonSize + 26; opacity: enabled ? 1 : 0.45
         Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter; width: root.buttonSize; height: width; radius: width * 0.34
+            anchors.horizontalCenter: parent.horizontalCenter; width: root.buttonSize; height: width; radius: 32 * width / 104
             color: fab.active ? ColorService.accent : (fabMouse.containsMouse ? ColorService.bgHover : ColorService.accentDim)
             border.width: 2; border.color: ColorService.accent
             scale: fabMouse.pressed ? 0.94 : (fabMouse.containsMouse ? 1.06 : 1)
