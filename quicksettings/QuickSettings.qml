@@ -264,7 +264,7 @@ PanelWindow {
             onPaint: {
                 let ctx = getContext("2d")
                 ctx.reset()
-                ctx.fillStyle = "#101218"
+                ctx.fillStyle = "rgba(16, 18, 24, 0.68)"
                 ctx.fillRect(0, 0, width, height)
                 let x = root.viewportX, y = root.viewportY
                 let w = root.viewportWidth, h = root.viewportHeight
