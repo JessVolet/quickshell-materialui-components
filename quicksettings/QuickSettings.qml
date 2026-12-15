@@ -38,6 +38,55 @@ PanelWindow {
     property string errorText: ""
     property bool monitorStopping: false
     property string monitorState: "Estado desconocido"
+    property bool displayConfigOpen: false
+    property var displayDraft: ({})
+    property bool disconnectPending: false
+    property string displayConfigMessage: ""
+    readonly property var displayFields: ["resolution", "fps", "bitrate_kbps", "codec", "scale", "position", "server_ip", "fallback_ip", "base_port"]
+    function loadDisplayConfig() {
+        try {
+            let raw = displayFile.text()
+            if (!raw) throw new Error("El archivo aún no existe; ejecuta primero vinput display status")
+            let obj = JSON.parse(raw)
+            if (!obj || Array.isArray(obj) || typeof obj !== "object") throw new Error("Formato inválido")
+            displayDraft = obj
+            displayConfigMessage = ""
+            displayConfigOpen = true
+        } catch (e) { errorText = "No se pudo leer display.json: " + e.message }
+    }
+    function saveDisplayConfig() {
+        try {
+            displayFile.reload()
+            let original = JSON.parse(displayFile.text())
+            let result = Object.assign({}, original)
+            for (let i = 0; i < displayFields.length; i++) {
+                let key = displayFields[i], value = String(displayDraft[key] === undefined ? "" : displayDraft[key]).trim()
+                if (!value && key !== "fallback_ip") throw new Error("Completa " + key)
+                if (["fps", "bitrate_kbps", "base_port"].includes(key)) {
+                    if (!/^[0-9]+$/.test(value) || Number(value) < 1 || (key === "base_port" && Number(value) > 65535)) throw new Error("Valor inválido: " + key)
+                    result[key] = Number(value)
+                } else if (key === "scale") {
+                    if (!/^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/.test(value) || Number(value) <= 0) throw new Error("Escala inválida")
+                    result[key] = Number(value)
+                } else if (key === "position") {
+                    if (!/^-?\d+\s+-?\d+$/.test(value)) throw new Error("Posición: usa X Y")
+                    result[key] = value
+                } else { result[key] = value }
+            }
+            displayFile.setText(JSON.stringify(result, null, 2) + "\n")
+        } catch (e) { displayConfigMessage = "No se guardó: " + e.message }
+    }
+    function disconnectClient() {
+        if (monitorStream.running) {
+            disconnectPending = true
+            monitorStopping = true
+            monitorStream.signal(15)
+        } else if (vinputAvailable) {
+            vinputDisconnect.running = true
+        } else {
+            errorText = "El socket del cliente no está disponible"
+        }
+    }
 
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
@@ -65,6 +114,7 @@ PanelWindow {
         } else {
             vinputWatch.running = false
             settingsOpen = false
+            displayConfigOpen = false
             powerOpen = false
             closeDelay.restart()
         }
@@ -126,6 +176,44 @@ PanelWindow {
             if (code !== 0) root.errorText = "No se pudo cambiar VInput: " + (toggleError.text.trim() || "socket no disponible")
         }
     }
+    FileView {
+        id: displayFile
+        path: Quickshell.env("HOME") + "/.config/vinput/display.json"
+        blockLoading: true
+        atomicWrites: false
+        printErrors: false
+        onSaved: { root.displayConfigMessage = "Guardado; se aplica en la próxima conexión" }
+        onSaveFailed: { root.displayConfigMessage = "No se pudo guardar display.json" }
+    }
+    Process {
+        id: serviceCheck
+        command: ["systemctl", "is-active", "vinput-client.service"]
+        stdout: StdioCollector { id: serviceCheckOutput }
+        onExited: function(code) {
+            if (code === 3 && (serviceCheckOutput.text.trim() === "inactive" || serviceCheckOutput.text.trim() === "failed")) { root.isOpen = false; clientStart.running = true }
+            else root.errorText = "El servicio no está detenido o no se pudo consultar; revisa /run/vinput/client.sock"
+        }
+    }
+    Process {
+        id: clientStart
+        command: ["pkexec", "systemctl", "start", "vinput-client.service"]
+        stderr: StdioCollector { id: clientStartError }
+        onExited: function(code) {
+            root.isOpen = true
+            if (code !== 0) root.errorText = "No se pudo iniciar el cliente: " + (clientStartError.text.trim() || "autorización cancelada o servicio no disponible")
+            else { root.statusText = "Conectando con VInput…"; if (root.isOpen && !vinputWatch.running) vinputWatch.running = true }
+        }
+    }
+    Process {
+        id: vinputDisconnect
+        command: ["vinput", "ipc", "-sock", "/run/vinput/client.sock", "disconnect"]
+        stderr: StdioCollector { id: disconnectError }
+        stdout: SplitParser { onRead: data => { try { let response = JSON.parse(data); if (response.error) root.errorText = "VInput: " + response.error } catch (e) { root.errorText = "Respuesta inválida de VInput" } } }
+        onExited: function(code) {
+            if (code !== 0) root.errorText = "No se pudo desconectar VInput: " + (disconnectError.text.trim() || "socket no disponible")
+            else if (!root.errorText) root.statusText = "Cliente VInput desconectado"
+        }
+    }
     Process {
         id: monitorStream
         command: ["vinput", "display", "connect"]
@@ -133,6 +221,7 @@ PanelWindow {
         onExited: function(code) {
             let stopped = root.monitorStopping
             root.monitorStopping = false
+            if (root.disconnectPending) { root.disconnectPending = false; if (root.vinputAvailable) vinputDisconnect.running = true; else root.errorText = "Monitor detenido; socket del cliente no disponible" }
             if (code !== 0 && !stopped) {
                 root.isOpen = true
                 root.errorText = "No se pudo iniciar el monitor: " + (monitorError.text.trim() || "revisa la conexión con ASUS")
@@ -148,7 +237,7 @@ PanelWindow {
             if (code !== 0) { root.monitorState = "ASUS no disponible"; return }
             try {
                 let state = JSON.parse(monitorStatusOutput.text)
-                root.monitorState = state.ready ? "Monitor listo" : (state.output_present ? "Preparando monitor" : "Monitor apagado")
+                root.monitorState = (state.ready ? "Monitor listo" : (state.output_present ? "Preparando monitor" : "Monitor apagado")) + (state.sunshine_running ? " • Sunshine activo" : " • Sunshine inactivo")
             } catch (e) { root.monitorState = "Estado del monitor no disponible" }
         }
     }
@@ -253,6 +342,7 @@ PanelWindow {
                         RowLayout { Layout.fillWidth: true
                             Text { Layout.fillWidth: true; text: monitorPair.running ? "Emparejando…" : root.monitorState; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 12 }
                             Pill { enabled: !monitorPair.running && !monitorStream.running; opacity: enabled ? 1 : 0.45; label: "Emparejar monitor"; onClicked: { root.errorText = ""; monitorPair.running = true } }
+                            Pill { label: "Pantalla"; onClicked: root.loadDisplayConfig() }
                         }
                         Text { text: "APARIENCIA"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
                         RowLayout { Layout.fillWidth: true
@@ -285,6 +375,45 @@ PanelWindow {
                     }
                 }
                 Rectangle {
+                    id: displayConfigPanel
+                    anchors.fill: settingsPopup
+                    visible: root.settingsOpen && root.displayConfigOpen
+                    radius: 28; color: ColorService.bgBase; border.width: 1; border.color: ColorService.outline
+                    MouseArea { anchors.fill: parent }
+                    ColumnLayout {
+                        anchors.fill: parent; anchors.margins: 20; spacing: 10
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { Layout.fillWidth: true; text: "Pantalla VInput"; font.family: Theme.fontMain; font.pixelSize: 20; font.bold: true; color: ColorService.textPrimary }
+                            Pill { label: "Volver"; onClicked: root.displayConfigOpen = false }
+                        }
+                        ScrollView {
+                            Layout.fillWidth: true; Layout.fillHeight: true; clip: true
+                            contentWidth: availableWidth
+                            ColumnLayout {
+                                width: parent.width; spacing: 7
+                                Repeater {
+                                    model: root.displayFields
+                                    delegate: RowLayout {
+                                        required property string modelData
+                                        Layout.fillWidth: true
+                                        Text { Layout.preferredWidth: 115; text: modelData; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 12; elide: Text.ElideRight }
+                                        TextField {
+                                            Layout.fillWidth: true; selectByMouse: true
+                                            text: root.displayDraft[modelData] === undefined ? "" : String(root.displayDraft[modelData])
+                                            color: ColorService.textPrimary
+                                            background: Rectangle { color: ColorService.bgElevated; radius: 10 }
+                                            onTextEdited: { let next = Object.assign({}, root.displayDraft); next[modelData] = text; root.displayDraft = next }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text { Layout.fillWidth: true; text: root.displayConfigMessage; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; wrapMode: Text.Wrap }
+                        Pill { label: "Guardar"; onClicked: root.saveDisplayConfig() }
+                    }
+                }
+                Rectangle {
                     id: powerPopup
                     x: parent.width - width - 20
                     y: Math.max(16, Math.min(parent.height - height - 16, powerButton.mapToItem(canvas, 0, powerButton.height / 2).y - height / 2))
@@ -298,6 +427,7 @@ PanelWindow {
                     ]
                     width: powerRow.implicitWidth + 24; height: 62; radius: 24; color: ColorService.bgBase; border.color: ColorService.outline; border.width: 1
                     RowLayout { id: powerRow; anchors.centerIn: parent; spacing: 8
+                        Pill { enabled: !root.disconnectPending && !vinputDisconnect.running; label: "Desconectar VInput"; onClicked: { root.errorText = ""; root.disconnectClient(); root.powerOpen = false } }
                         Pill { label: "Restart"; onClicked: Quickshell.execDetached(["systemctl", "reboot"]) }
                         Pill { label: "Power off"; onClicked: Quickshell.execDetached(["systemctl", "poweroff"]) }
                         Pill { label: "Suspend"; onClicked: Quickshell.execDetached(["systemctl", "suspend"]) }
@@ -308,7 +438,7 @@ PanelWindow {
             Column {
                 anchors { left: canvas.right; right: parent.right; verticalCenter: parent.verticalCenter }
                 spacing: Math.max(4, Math.min(24, (parent.height - 4 * (root.buttonSize + 26) - 40) / 5))
-                Fab { anchors.horizontalCenter: parent.horizontalCenter; active: root.vinputConnected; icon: root.vinputPaused ? "link" : "link_off"; label: !root.vinputAvailable ? "Cliente no disponible" : (root.vinputPaused ? "Reanudar" : "Pausar"); enabled: root.vinputAvailable && !vinputToggle.running; onClicked: { root.errorText = ""; vinputToggle.running = true } }
+                Fab { anchors.horizontalCenter: parent.horizontalCenter; active: root.vinputConnected; icon: root.vinputPaused ? "link" : "link_off"; label: !root.vinputAvailable ? "Iniciar cliente" : (root.vinputPaused ? "Reanudar" : "Pausar"); enabled: !vinputToggle.running && !clientStart.running && !serviceCheck.running; onClicked: { root.errorText = ""; if (root.vinputAvailable) vinputToggle.running = true; else serviceCheck.running = true } }
                 Fab { anchors.horizontalCenter: parent.horizontalCenter; active: monitorStream.running; enabled: !root.monitorStopping && !monitorPair.running; icon: "desktop_windows"; label: root.monitorStopping ? "Cerrando…" : (monitorStream.running ? "Detener monitor" : "Monitor"); onClicked: { root.errorText = ""; if (monitorStream.running) { root.monitorStopping = true; monitorStream.signal(15) } else { monitorStream.running = true; root.isOpen = false } } }
                 Fab { id: powerButton; active: root.powerOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "power_settings_new"; label: "Power"; onClicked: { root.powerOpen = !root.powerOpen; root.settingsOpen = false } }
                 Fab { id: settingsButton; active: root.settingsOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "settings"; label: "Configuraciones"; onClicked: { root.settingsOpen = !root.settingsOpen; root.powerOpen = false } }
