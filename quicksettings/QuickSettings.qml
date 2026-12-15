@@ -16,8 +16,8 @@ PanelWindow {
     property bool isOpen: false
     property real reveal: 0
     Behavior on reveal { NumberAnimation { duration: 340; easing.type: Easing.OutExpo } }
-    onRevealChanged: cutout.requestPaint()
-    Component.onCompleted: if (isOpen) reveal = 1
+    property bool animationReady: false
+    Component.onCompleted: if (isOpen) prepareAnimation.restart()
     property bool settingsOpen: false
     property bool powerOpen: false
     property bool vinputAvailable: false
@@ -102,6 +102,7 @@ PanelWindow {
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: root.settingsOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
     // Keep the viewport click-through while preserving input for open popovers.
     mask: Region {
         x: Math.round(content.x + canvas.width); y: 0
@@ -114,15 +115,17 @@ PanelWindow {
     visible: isOpen || closeDelay.running
     onIsOpenChanged: {
         if (isOpen) {
-            reveal = 1
+            animationReady = false
+            prepareAnimation.restart()
             closeDelay.stop()
             errorText = controller.monitorError
             controller.monitorError = ""
             brightnessAvailable = true
-            refresh()
             geometryLog.restart()
-            if (!vinputWatch.running) vinputWatch.running = true
         } else {
+            prepareAnimation.stop()
+            deferredRefresh.stop()
+            animationReady = false
             reveal = 0
             if (appearanceSave.running) { appearanceSave.stop(); Theme.save() }
             vinputWatch.running = false
@@ -137,6 +140,23 @@ PanelWindow {
         if (!volumeRead.running) volumeRead.running = true
         if (!nightCheck.running) nightCheck.running = true
         if (!monitorStatus.running) monitorStatus.running = true
+    }
+    Timer {
+        id: prepareAnimation
+        interval: 80; repeat: true
+        onTriggered: {
+            if (!root.isOpen) { stop(); return }
+            if (root.width <= 0 || root.height <= 0 || root.viewportWidth <= 0 || root.viewportHeight <= 0) return
+            stop()
+            cutout.requestPaint()
+            root.animationReady = true
+            root.reveal = 1
+            deferredRefresh.restart()
+        }
+    }
+    Timer {
+        id: deferredRefresh; interval: 380
+        onTriggered: if (root.isOpen) { root.refresh(); if (!vinputWatch.running) vinputWatch.running = true }
     }
     Timer { id: closeDelay; interval: 360 }
     Timer { id: geometryLog; interval: 150; onTriggered: if (root.isOpen && root.viewportWidth > 0 && root.viewportHeight > 0) console.info("Viewport (logical): " + root.viewportGeometry()) }
@@ -270,7 +290,8 @@ PanelWindow {
         Canvas {
             id: cutout
             anchors.fill: parent
-            opacity: 1
+            opacity: root.reveal
+            transform: Scale { origin.x: cutout.width / 2; origin.y: cutout.height / 2; xScale: 1 + (1 - root.reveal) * 0.025; yScale: xScale }
             onWidthChanged: requestPaint()
             onHeightChanged: requestPaint()
             onPaint: {
@@ -278,13 +299,11 @@ PanelWindow {
                 ctx.reset()
                 ctx.fillStyle = "rgba(16, 18, 24, " + Math.max(0, Math.min(1, Theme.frameOpacity)) + ")"
                 ctx.fillRect(0, 0, width, height)
-                // The transparent aperture starts at the screen edges and contracts
-                // into the final viewport while the surrounding frame emerges.
-                let t = Math.max(0, Math.min(1, root.reveal))
-                let x = root.viewportX * t, y = root.viewportY * t
-                let w = width + (root.viewportWidth - width) * t
-                let h = height + (root.viewportHeight - height) * t
-                let r = Math.min(26 * t, w / 2, h / 2)
+                // Paint the cutout once per geometry change; the scene graph
+                // transforms the cached texture during the opening animation.
+                let x = root.viewportX, y = root.viewportY
+                let w = root.viewportWidth, h = root.viewportHeight
+                let r = Math.min(26, w / 2, h / 2)
                 ctx.globalCompositeOperation = "destination-out"
                 ctx.beginPath()
                 ctx.moveTo(x + r, y)
@@ -435,7 +454,7 @@ PanelWindow {
                                             text: root.displayDraft[modelData] === undefined ? "" : String(root.displayDraft[modelData])
                                             color: ColorService.textPrimary
                                             background: Rectangle { color: ColorService.bgElevated; radius: 10 }
-                                            onTextEdited: { let next = Object.assign({}, root.displayDraft); next[modelData] = text; root.displayDraft = next }
+                                            onTextEdited: { root.displayDraft[modelData] = text }
                                         }
                                     }
                                 }
@@ -516,9 +535,9 @@ PanelWindow {
         opacity: entryProgress * (enabled ? 1 : 0.45)
         transform: Translate { x: 36 * (1 - fab.entryProgress) }
         Behavior on entryProgress { NumberAnimation { duration: 280; easing.type: Easing.OutExpo } }
-        Timer { id: entryDelay; interval: 1 + fab.entryOrder * 35; onTriggered: if (root.isOpen) fab.entryProgress = 1 }
-        Component.onCompleted: if (root.isOpen) entryDelay.restart()
-        Connections { target: root; function onIsOpenChanged() { if (root.isOpen) entryDelay.restart(); else { entryDelay.stop(); fab.entryProgress = 0 } } }
+        Timer { id: entryDelay; interval: 1 + fab.entryOrder * 35; onTriggered: if (root.animationReady) fab.entryProgress = 1 }
+        Component.onCompleted: if (root.animationReady) entryDelay.restart()
+        Connections { target: root; function onAnimationReadyChanged() { if (root.animationReady) entryDelay.restart(); else { entryDelay.stop(); fab.entryProgress = 0 } } }
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter; width: root.buttonSize; height: width; radius: 32 * width / 104
             color: fab.active ? ColorService.accent : (fabMouse.containsMouse ? ColorService.bgHover : ColorService.accentDim)

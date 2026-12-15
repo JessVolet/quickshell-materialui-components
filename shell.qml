@@ -39,7 +39,7 @@ Scope {
     }
     LazyLoader {
         id: hud
-        active: shell.hudOpen || unloadDelay.running || shell.keepHud
+        activeAsync: shell.hudOpen || unloadDelay.running || shell.keepHud
         QuickSettings { controller: shell; isOpen: shell.hudOpen }
     }
     LazyLoader {
