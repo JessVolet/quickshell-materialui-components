@@ -11,6 +11,7 @@ Scope {
     property bool monitorStopping: false
     property bool keepHud: false
     property string monitorError: ""
+    property string lastStreamError: ""
     readonly property bool monitorActive: monitorStream.running
     property alias stream: monitorStream
     function showHud() { hudOpen = true }
@@ -20,18 +21,18 @@ Scope {
     Process {
         id: monitorStream
         command: ["vinput", "display", "connect"]
-        stderr: StdioCollector { id: streamError }
+        stderr: SplitParser { onRead: data => { if (data.trim()) shell.lastStreamError = data.trim().slice(-500) } }
         onExited: function(code) {
             let stopped = shell.monitorStopping
             shell.monitorStopping = false
             if (hud.item) hud.item.streamFinished(code, stopped)
             else if (code !== 0 && !stopped) {
-                shell.monitorError = "No se pudo iniciar el monitor: " + (streamError.text.trim() || "revisa la conexión con ASUS")
+                shell.monitorError = "No se pudo iniciar el monitor: " + (shell.lastStreamError || "revisa la conexión con ASUS")
                 shell.hudOpen = true
             }
         }
     }
-    Timer { id: unloadDelay; interval: 350 }
+    Timer { id: unloadDelay; interval: 400 }
     onHudOpenChanged: {
         if (hudOpen) unloadDelay.stop()
         else unloadDelay.restart()

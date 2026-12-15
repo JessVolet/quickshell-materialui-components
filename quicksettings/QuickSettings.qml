@@ -14,6 +14,10 @@ PanelWindow {
     id: root
     required property var controller
     property bool isOpen: false
+    property real reveal: 0
+    Behavior on reveal { NumberAnimation { duration: 340; easing.type: Easing.OutExpo } }
+    onRevealChanged: cutout.requestPaint()
+    Component.onCompleted: if (isOpen) reveal = 1
     property bool settingsOpen: false
     property bool powerOpen: false
     property bool vinputAvailable: false
@@ -46,14 +50,14 @@ PanelWindow {
     property var displayDraft: ({})
     property bool disconnectPending: false
     property string displayConfigMessage: ""
-    readonly property var displayFields: ["resolution", "fps", "bitrate_kbps", "codec", "scale", "position", "server_ip", "fallback_ip", "base_port"]
+    readonly property var displayFields: ["resolution", "fps", "bitrate_kbps", "codec", "video_decoder", "vsync", "display_mode", "absolute_mouse", "audio", "scale", "position", "server_ip", "fallback_ip", "base_port", "control_port"]
     function loadDisplayConfig() {
         try {
             let raw = displayFile.text()
             if (!raw) throw new Error("El archivo aún no existe; ejecuta primero vinput display status")
             let obj = JSON.parse(raw)
             if (!obj || Array.isArray(obj) || typeof obj !== "object") throw new Error("Formato inválido")
-            displayDraft = obj
+            displayDraft = Object.assign({ video_decoder: "hardware", vsync: true, display_mode: "borderless", absolute_mouse: true, audio: false, control_port: 31339 }, obj)
             displayConfigMessage = ""
             displayConfigOpen = true
         } catch (e) { errorText = "No se pudo leer display.json: " + e.message }
@@ -66,8 +70,11 @@ PanelWindow {
             for (let i = 0; i < displayFields.length; i++) {
                 let key = displayFields[i], value = String(displayDraft[key] === undefined ? "" : displayDraft[key]).trim()
                 if (!value && key !== "fallback_ip") throw new Error("Completa " + key)
-                if (["fps", "bitrate_kbps", "base_port"].includes(key)) {
-                    if (!/^[0-9]+$/.test(value) || Number(value) < 1 || (key === "base_port" && Number(value) > 65535)) throw new Error("Valor inválido: " + key)
+                if (["vsync", "absolute_mouse", "audio"].includes(key)) {
+                    if (value !== "true" && value !== "false") throw new Error("Usa true o false para " + key)
+                    result[key] = value === "true"
+                } else if (["fps", "bitrate_kbps", "base_port", "control_port"].includes(key)) {
+                    if (!/^[0-9]+$/.test(value) || Number(value) < 1 || ((key === "base_port" || key === "control_port") && Number(value) > 65535)) throw new Error("Valor inválido: " + key)
                     result[key] = Number(value)
                 } else if (key === "scale") {
                     if (!/^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/.test(value) || Number(value) <= 0) throw new Error("Escala inválida")
@@ -107,6 +114,7 @@ PanelWindow {
     visible: isOpen || closeDelay.running
     onIsOpenChanged: {
         if (isOpen) {
+            reveal = 1
             closeDelay.stop()
             errorText = controller.monitorError
             controller.monitorError = ""
@@ -115,6 +123,7 @@ PanelWindow {
             geometryLog.restart()
             if (!vinputWatch.running) vinputWatch.running = true
         } else {
+            reveal = 0
             if (appearanceSave.running) { appearanceSave.stop(); Theme.save() }
             vinputWatch.running = false
             settingsOpen = false
@@ -129,7 +138,7 @@ PanelWindow {
         if (!nightCheck.running) nightCheck.running = true
         if (!monitorStatus.running) monitorStatus.running = true
     }
-    Timer { id: closeDelay; interval: 290 }
+    Timer { id: closeDelay; interval: 360 }
     Timer { id: geometryLog; interval: 150; onTriggered: if (root.isOpen && root.viewportWidth > 0 && root.viewportHeight > 0) console.info("Viewport (logical): " + root.viewportGeometry()) }
     Timer { interval: 5000; repeat: true; running: root.isOpen; onTriggered: root.refresh() }
     function applyVinputState(data) {
@@ -261,8 +270,7 @@ PanelWindow {
         Canvas {
             id: cutout
             anchors.fill: parent
-            opacity: root.isOpen ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 280 } }
+            opacity: 1
             onWidthChanged: requestPaint()
             onHeightChanged: requestPaint()
             onPaint: {
@@ -270,9 +278,13 @@ PanelWindow {
                 ctx.reset()
                 ctx.fillStyle = "rgba(16, 18, 24, " + Math.max(0, Math.min(1, Theme.frameOpacity)) + ")"
                 ctx.fillRect(0, 0, width, height)
-                let x = root.viewportX, y = root.viewportY
-                let w = root.viewportWidth, h = root.viewportHeight
-                let r = Math.min(26, w / 2, h / 2)
+                // The transparent aperture starts at the screen edges and contracts
+                // into the final viewport while the surrounding frame emerges.
+                let t = Math.max(0, Math.min(1, root.reveal))
+                let x = root.viewportX * t, y = root.viewportY * t
+                let w = width + (root.viewportWidth - width) * t
+                let h = height + (root.viewportHeight - height) * t
+                let r = Math.min(26 * t, w / 2, h / 2)
                 ctx.globalCompositeOperation = "destination-out"
                 ctx.beginPath()
                 ctx.moveTo(x + r, y)
@@ -293,11 +305,9 @@ PanelWindow {
             id: content
             anchors.fill: parent
             anchors.margins: 24 * Theme.uiScale
-            opacity: root.isOpen ? 1 : 0
-            Behavior on opacity { NumberAnimation { duration: 280; easing.type: Easing.OutExpo } }
+            opacity: root.reveal
             transform: [
-                Scale { origin.x: content.width / 2; origin.y: content.height / 2; xScale: root.isOpen ? 1 : 0.94; yScale: xScale; Behavior on xScale { NumberAnimation { duration: 280; easing.type: Easing.OutExpo } } },
-                Translate { y: root.isOpen ? 0 : 18; Behavior on y { NumberAnimation { duration: 280; easing.type: Easing.OutExpo } } }
+                Scale { origin.x: content.width / 2; origin.y: content.height / 2; xScale: 1 + (1 - root.reveal) * 0.025; yScale: xScale }
             ]
             Rectangle {
                 id: canvas
@@ -471,10 +481,10 @@ PanelWindow {
                 move: Transition { NumberAnimation { properties: "y"; duration: 320; easing.type: Easing.OutExpo } }
                 anchors { left: canvas.right; right: parent.right; verticalCenter: parent.verticalCenter }
                 spacing: Math.max(4, Math.min(24, (parent.height - 4 * (root.buttonSize + 26) - 40) / 5))
-                Fab { anchors.horizontalCenter: parent.horizontalCenter; active: root.vinputConnected; icon: root.vinputPaused ? "link" : "link_off"; label: !root.vinputAvailable ? "Iniciar cliente" : (root.vinputPaused ? "Reanudar" : "Pausar"); enabled: !vinputToggle.running && !clientStart.running && !serviceCheck.running; onClicked: { root.errorText = ""; if (root.vinputAvailable) vinputToggle.running = true; else serviceCheck.running = true } }
-                Fab { anchors.horizontalCenter: parent.horizontalCenter; active: controller.stream.running; enabled: !root.monitorStopping && !monitorPair.running; icon: "desktop_windows"; label: root.monitorStopping ? "Cerrando…" : (controller.stream.running ? "Detener monitor" : "Monitor"); onClicked: { root.errorText = ""; if (controller.stream.running) { root.controller.stopStream() } else { controller.stream.running = true; root.controller.hudOpen = false } } }
-                Fab { id: powerButton; active: root.powerOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "power_settings_new"; label: "Power"; onClicked: { root.powerOpen = !root.powerOpen; root.settingsOpen = false } }
-                Fab { id: settingsButton; active: root.settingsOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "settings"; label: "Configuraciones"; onClicked: { root.settingsOpen = !root.settingsOpen; root.powerOpen = false } }
+                Fab { entryOrder: 0; anchors.horizontalCenter: parent.horizontalCenter; active: root.vinputConnected; icon: root.vinputPaused ? "link" : "link_off"; label: !root.vinputAvailable ? "Iniciar cliente" : (root.vinputPaused ? "Reanudar" : "Pausar"); enabled: !vinputToggle.running && !clientStart.running && !serviceCheck.running; onClicked: { root.errorText = ""; if (root.vinputAvailable) vinputToggle.running = true; else serviceCheck.running = true } }
+                Fab { entryOrder: 1; anchors.horizontalCenter: parent.horizontalCenter; active: controller.stream.running; enabled: !root.monitorStopping && !monitorPair.running; icon: "desktop_windows"; label: root.monitorStopping ? "Cerrando…" : (controller.stream.running ? "Detener monitor" : "Monitor"); onClicked: { root.errorText = ""; if (controller.stream.running) { root.controller.stopStream() } else { root.controller.lastStreamError = ""; controller.stream.running = true; root.controller.hudOpen = false } } }
+                Fab { id: powerButton; entryOrder: 2; active: root.powerOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "power_settings_new"; label: "Power"; onClicked: { root.powerOpen = !root.powerOpen; root.settingsOpen = false } }
+                Fab { id: settingsButton; entryOrder: 3; active: root.settingsOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "settings"; label: "Configuraciones"; onClicked: { root.settingsOpen = !root.settingsOpen; root.powerOpen = false } }
                 Pill { anchors.horizontalCenter: parent.horizontalCenter; label: "Cerrar menú"; onClicked: root.controller.hudOpen = false }
             }
         }
@@ -499,8 +509,16 @@ PanelWindow {
         property string icon: ""
         property string label: ""
         property bool active: false
+        property int entryOrder: 0
+        property real entryProgress: 0
         signal clicked()
-        width: Math.max(root.buttonSize, 140 * Theme.uiScale); height: root.buttonSize + 26; opacity: enabled ? 1 : 0.45
+        width: Math.max(root.buttonSize, 140 * Theme.uiScale); height: root.buttonSize + 26
+        opacity: entryProgress * (enabled ? 1 : 0.45)
+        transform: Translate { x: 36 * (1 - fab.entryProgress) }
+        Behavior on entryProgress { NumberAnimation { duration: 280; easing.type: Easing.OutExpo } }
+        Timer { id: entryDelay; interval: 1 + fab.entryOrder * 35; onTriggered: if (root.isOpen) fab.entryProgress = 1 }
+        Component.onCompleted: if (root.isOpen) entryDelay.restart()
+        Connections { target: root; function onIsOpenChanged() { if (root.isOpen) entryDelay.restart(); else { entryDelay.stop(); fab.entryProgress = 0 } } }
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter; width: root.buttonSize; height: width; radius: 32 * width / 104
             color: fab.active ? ColorService.accent : (fabMouse.containsMouse ? ColorService.bgHover : ColorService.accentDim)
