@@ -25,12 +25,19 @@ Item {
             property string fontMain: "SF Pro Rounded"
             property string fontIcon: "JetBrainsMono Nerd Font"
             property real uiScale: 1.0
+            property string colorMode: "dark"
+            property string accentColor: "matugen"
+            property string wallpaperPath: ""
         }
     }
 
     property alias fontMain: themeAdapter.fontMain
     property alias fontIcon: themeAdapter.fontIcon
     property alias uiScale: themeAdapter.uiScale
+
+    property alias wallpaperPath: themeAdapter.wallpaperPath
+    property alias colorMode: themeAdapter.colorMode
+    property alias accentColor: themeAdapter.accentColor
 
     function save() {
         fileView.writeAdapter();

@@ -14,8 +14,8 @@ Item {
         id: track
         anchors.fill: parent
         radius: height / 2
-        color: root.checked ? ColorService.accent : Qt.rgba(1, 1, 1, 0.15)
-        border.color: root.checked ? ColorService.accent : Qt.rgba(1, 1, 1, 0.3)
+        color: root.checked ? ColorService.accent : ColorService.bgElevated
+        border.color: root.checked ? ColorService.accent : ColorService.outline
         border.width: 1.5
         Behavior on color { ColorAnimation { duration: 200 } }
         Behavior on border.color { ColorAnimation { duration: 200 } }

@@ -1,6 +1,7 @@
 import Quickshell
 import Quickshell.Io
 import QtQuick
+import ".."
 
 pragma Singleton
 
@@ -33,15 +34,15 @@ Item {
         }
     }
 
-    readonly property color accent:        jsonColors.accent
-    readonly property color accentDim:     jsonColors.accentDim
-    readonly property color accentOnDim:   jsonColors.accentOnDim
-    readonly property color bgBase:        jsonColors.bgBase
-    readonly property color bgSurface:     jsonColors.bgSurface
-    readonly property color bgElevated:    jsonColors.bgElevated
-    readonly property color bgHover:       jsonColors.bgHover
-    readonly property color textPrimary:   jsonColors.textPrimary
-    readonly property color textSecondary: jsonColors.textSecondary
+    readonly property color accent:        Theme.accentColor === "matugen" ? jsonColors.accent : Theme.accentColor
+    readonly property color accentDim:     Theme.colorMode === "light" ? Qt.lighter(root.accent, 1.65) : Qt.darker(root.accent, 2.7)
+    readonly property color accentOnDim:   Theme.colorMode === "light" ? "#17243b" : "#dbe8ff"
+    readonly property color bgBase:        Theme.colorMode === "light" ? "#f4f6fc" : jsonColors.bgBase
+    readonly property color bgSurface:     Theme.colorMode === "light" ? "#e4eaf5" : jsonColors.bgSurface
+    readonly property color bgElevated:    Theme.colorMode === "light" ? "#d5e0f1" : jsonColors.bgElevated
+    readonly property color bgHover:       Theme.colorMode === "light" ? "#c4d4ee" : jsonColors.bgHover
+    readonly property color textPrimary:   Theme.colorMode === "light" ? "#182333" : jsonColors.textPrimary
+    readonly property color textSecondary: Theme.colorMode === "light" ? "#526178" : jsonColors.textSecondary
     readonly property color danger:        jsonColors.danger
     readonly property color success:       jsonColors.success
     readonly property color outline:       jsonColors.outline
