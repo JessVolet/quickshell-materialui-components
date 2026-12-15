@@ -36,8 +36,8 @@ PanelWindow {
     onViewportHeightChanged: { cutout.requestPaint(); if (isOpen) geometryLog.restart() }
     property string statusText: "Consultando VInput…"
     property string errorText: ""
-    // Override on the QuickSettings instance for another host or streaming client.
-    property var monitorCommand: ["moonlight", "stream", "10.0.0.1"]
+    property bool monitorStopping: false
+    property string monitorState: "Estado desconocido"
 
     anchors { top: true; bottom: true; left: true; right: true }
     color: "transparent"
@@ -73,6 +73,7 @@ PanelWindow {
         if (brightnessAvailable && !brightRead.running) brightRead.running = true
         if (!volumeRead.running) volumeRead.running = true
         if (!nightCheck.running) nightCheck.running = true
+        if (!monitorStatus.running) monitorStatus.running = true
     }
     Timer { id: closeDelay; interval: 290 }
     Timer { id: geometryLog; interval: 150; onTriggered: if (root.isOpen && root.viewportWidth > 0 && root.viewportHeight > 0) console.info("Viewport (logical): " + root.viewportGeometry()) }
@@ -123,6 +124,41 @@ PanelWindow {
         stderr: StdioCollector { id: toggleError }
         onExited: function(code) {
             if (code !== 0) root.errorText = "No se pudo cambiar VInput: " + (toggleError.text.trim() || "socket no disponible")
+        }
+    }
+    Process {
+        id: monitorStream
+        command: ["vinput", "display", "connect"]
+        stderr: StdioCollector { id: monitorError }
+        onExited: function(code) {
+            let stopped = root.monitorStopping
+            root.monitorStopping = false
+            if (code !== 0 && !stopped) {
+                root.isOpen = true
+                root.errorText = "No se pudo iniciar el monitor: " + (monitorError.text.trim() || "revisa la conexión con ASUS")
+            }
+            if (root.isOpen && !monitorStatus.running) monitorStatus.running = true
+        }
+    }
+    Process {
+        id: monitorStatus
+        command: ["vinput", "display", "status"]
+        stdout: StdioCollector { id: monitorStatusOutput }
+        onExited: function(code) {
+            if (code !== 0) { root.monitorState = "ASUS no disponible"; return }
+            try {
+                let state = JSON.parse(monitorStatusOutput.text)
+                root.monitorState = state.ready ? "Monitor listo" : (state.output_present ? "Preparando monitor" : "Monitor apagado")
+            } catch (e) { root.monitorState = "Estado del monitor no disponible" }
+        }
+    }
+    Process {
+        id: monitorPair
+        command: ["vinput", "display", "pair"]
+        stderr: StdioCollector { id: pairError }
+        onExited: function(code) {
+            root.errorText = code === 0 ? "Emparejamiento completado" : "No se pudo emparejar: " + (pairError.text.trim() || "revisa la conexión con ASUS")
+            if (root.isOpen && !monitorStatus.running) monitorStatus.running = true
         }
     }
     Process { id: brightRead; command: ["sh", "-c", "command -v brightnessctl >/dev/null 2>&1 || exit 127; exec brightnessctl -m"]; onExited: function(code) { if (code === 127) root.brightnessAvailable = false }; stdout: StdioCollector { onStreamFinished: { let a = text.trim().split(","); if (a.length > 3 && !isNaN(parseInt(a[3]))) root.brightness = parseInt(a[3]) } } }
@@ -214,6 +250,10 @@ PanelWindow {
                         Text { text: "CONTROLES"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
                         QsSlider { enabled: root.brightnessAvailable; opacity: enabled ? 1 : 0.45; iconOn: "☀"; iconOff: "☀"; value: root.brightness; onSliderMoved: v => { root.brightness = Math.max(1, v); Quickshell.execDetached(["brightnessctl", "set", Math.round(root.brightness) + "%"]) } }
                         QsSlider { iconOn: "♪"; iconOff: "♪"; value: root.volume; onSliderMoved: v => { root.volume = v; Quickshell.execDetached(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", Math.round(v) + "%"]) } }
+                        RowLayout { Layout.fillWidth: true
+                            Text { Layout.fillWidth: true; text: monitorPair.running ? "Emparejando…" : root.monitorState; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 12 }
+                            Pill { enabled: !monitorPair.running && !monitorStream.running; opacity: enabled ? 1 : 0.45; label: "Emparejar monitor"; onClicked: { root.errorText = ""; monitorPair.running = true } }
+                        }
                         Text { text: "APARIENCIA"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
                         RowLayout { Layout.fillWidth: true
                             Text { text: "Tema oscuro"; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 13; Layout.fillWidth: true }
@@ -269,7 +309,7 @@ PanelWindow {
                 anchors { left: canvas.right; right: parent.right; verticalCenter: parent.verticalCenter }
                 spacing: Math.max(4, Math.min(24, (parent.height - 4 * (root.buttonSize + 26) - 40) / 5))
                 Fab { anchors.horizontalCenter: parent.horizontalCenter; active: root.vinputConnected; icon: root.vinputPaused ? "link" : "link_off"; label: !root.vinputAvailable ? "Cliente no disponible" : (root.vinputPaused ? "Reanudar" : "Pausar"); enabled: root.vinputAvailable && !vinputToggle.running; onClicked: { root.errorText = ""; vinputToggle.running = true } }
-                Fab { anchors.horizontalCenter: parent.horizontalCenter; icon: "desktop_windows"; label: "Monitor"; onClicked: { root.isOpen = false; Quickshell.execDetached(root.monitorCommand) } }
+                Fab { anchors.horizontalCenter: parent.horizontalCenter; active: monitorStream.running; enabled: !root.monitorStopping && !monitorPair.running; icon: "desktop_windows"; label: root.monitorStopping ? "Cerrando…" : (monitorStream.running ? "Detener monitor" : "Monitor"); onClicked: { root.errorText = ""; if (monitorStream.running) { root.monitorStopping = true; monitorStream.signal(15) } else { monitorStream.running = true; root.isOpen = false } } }
                 Fab { id: powerButton; active: root.powerOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "power_settings_new"; label: "Power"; onClicked: { root.powerOpen = !root.powerOpen; root.settingsOpen = false } }
                 Fab { id: settingsButton; active: root.settingsOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "settings"; label: "Configuraciones"; onClicked: { root.settingsOpen = !root.settingsOpen; root.powerOpen = false } }
                 Pill { anchors.horizontalCenter: parent.horizontalCenter; label: "Cerrar menú"; onClicked: root.isOpen = false }
