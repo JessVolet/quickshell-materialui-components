@@ -1,0 +1,9 @@
+#!/bin/sh
+# Control an already running instance, even from another Wayland session.
+set -eu
+case "${1:-toggle}" in
+    open|close|toggle|viewport) action=${1:-toggle} ;;
+    *) printf 'Uso: %s [open|close|toggle|viewport]\n' "$0" >&2; exit 2 ;;
+esac
+config=${QS_HUD_CONFIG:-"$HOME/.config/quickshell"}
+exec qs -p "$config" ipc --any-display call quicksettings "$action"

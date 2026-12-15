@@ -20,6 +20,7 @@ PanelWindow {
     property real buttonSize: Math.max(64, Math.min(112 * Theme.uiScale, content.width * 0.18 * 0.65, (content.height - 120) / 4 - 24))
     property bool nightAvailable: false
     property bool nightOn: false
+    property bool brightnessAvailable: true
     property real brightness: 50
     property real volume: 50
     readonly property int viewportX: Math.round(content.x + 2)
@@ -31,8 +32,8 @@ PanelWindow {
     }
     onViewportXChanged: cutout.requestPaint()
     onViewportYChanged: cutout.requestPaint()
-    onViewportWidthChanged: cutout.requestPaint()
-    onViewportHeightChanged: cutout.requestPaint()
+    onViewportWidthChanged: { cutout.requestPaint(); if (isOpen) geometryLog.restart() }
+    onViewportHeightChanged: { cutout.requestPaint(); if (isOpen) geometryLog.restart() }
     property string statusText: "Consultando VInput…"
     property string errorText: ""
     // Override on the QuickSettings instance for another host or streaming client.
@@ -57,8 +58,9 @@ PanelWindow {
         if (isOpen) {
             closeDelay.stop()
             errorText = ""
+            brightnessAvailable = true
             refresh()
-            console.info("Viewport (logical): " + viewportGeometry())
+            geometryLog.restart()
             if (!vinputWatch.running) vinputWatch.running = true
         } else {
             vinputWatch.running = false
@@ -68,11 +70,12 @@ PanelWindow {
         }
     }
     function refresh() {
-        if (!brightRead.running) brightRead.running = true
+        if (brightnessAvailable && !brightRead.running) brightRead.running = true
         if (!volumeRead.running) volumeRead.running = true
         if (!nightCheck.running) nightCheck.running = true
     }
     Timer { id: closeDelay; interval: 290 }
+    Timer { id: geometryLog; interval: 150; onTriggered: if (root.isOpen && root.viewportWidth > 0 && root.viewportHeight > 0) console.info("Viewport (logical): " + root.viewportGeometry()) }
     Timer { interval: 5000; repeat: true; running: root.isOpen; onTriggered: root.refresh() }
     function applyVinputState(data) {
         let state
@@ -122,7 +125,7 @@ PanelWindow {
             if (code !== 0) root.errorText = "No se pudo cambiar VInput: " + (toggleError.text.trim() || "socket no disponible")
         }
     }
-    Process { id: brightRead; command: ["brightnessctl", "-m"]; stdout: StdioCollector { onStreamFinished: { let a = text.trim().split(","); if (a.length > 3 && !isNaN(parseInt(a[3]))) root.brightness = parseInt(a[3]) } } }
+    Process { id: brightRead; command: ["sh", "-c", "command -v brightnessctl >/dev/null 2>&1 || exit 127; exec brightnessctl -m"]; onExited: function(code) { if (code === 127) root.brightnessAvailable = false }; stdout: StdioCollector { onStreamFinished: { let a = text.trim().split(","); if (a.length > 3 && !isNaN(parseInt(a[3]))) root.brightness = parseInt(a[3]) } } }
     Process { id: volumeRead; command: ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]; stdout: StdioCollector { onStreamFinished: { let m = text.match(/Volume:\s*([0-9.]+)/); if (m) root.volume = Math.round(Number(m[1]) * 100) } } }
     Process { id: nightCheck; command: ["sh", "-c", "command -v wlsunset >/dev/null || exit; if pgrep -x wlsunset >/dev/null; then echo on; else echo off; fi"]; stdout: StdioCollector { onStreamFinished: { root.nightAvailable = text.trim().length > 0; root.nightOn = text.trim() === "on" } } }
 
@@ -209,7 +212,7 @@ PanelWindow {
                             Pill { label: "Cerrar"; onClicked: root.settingsOpen = false }
                         }
                         Text { text: "CONTROLES"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
-                        QsSlider { iconOn: "☀"; iconOff: "☀"; value: root.brightness; onSliderMoved: v => { root.brightness = Math.max(1, v); Quickshell.execDetached(["brightnessctl", "set", Math.round(root.brightness) + "%"]) } }
+                        QsSlider { enabled: root.brightnessAvailable; opacity: enabled ? 1 : 0.45; iconOn: "☀"; iconOff: "☀"; value: root.brightness; onSliderMoved: v => { root.brightness = Math.max(1, v); Quickshell.execDetached(["brightnessctl", "set", Math.round(root.brightness) + "%"]) } }
                         QsSlider { iconOn: "♪"; iconOff: "♪"; value: root.volume; onSliderMoved: v => { root.volume = v; Quickshell.execDetached(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", Math.round(v) + "%"]) } }
                         Text { text: "APARIENCIA"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
                         RowLayout { Layout.fillWidth: true
@@ -264,11 +267,12 @@ PanelWindow {
             }
             Column {
                 anchors { left: canvas.right; right: parent.right; verticalCenter: parent.verticalCenter }
-                spacing: Math.max(4, Math.min(24, (parent.height - 4 * (root.buttonSize + 26)) / 5))
+                spacing: Math.max(4, Math.min(24, (parent.height - 4 * (root.buttonSize + 26) - 40) / 5))
                 Fab { anchors.horizontalCenter: parent.horizontalCenter; active: root.vinputConnected; icon: root.vinputPaused ? "link" : "link_off"; label: !root.vinputAvailable ? "Cliente no disponible" : (root.vinputPaused ? "Reanudar" : "Pausar"); enabled: root.vinputAvailable && !vinputToggle.running; onClicked: { root.errorText = ""; vinputToggle.running = true } }
                 Fab { anchors.horizontalCenter: parent.horizontalCenter; icon: "desktop_windows"; label: "Monitor"; onClicked: { root.isOpen = false; Quickshell.execDetached(root.monitorCommand) } }
                 Fab { id: powerButton; active: root.powerOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "power_settings_new"; label: "Power"; onClicked: { root.powerOpen = !root.powerOpen; root.settingsOpen = false } }
                 Fab { id: settingsButton; active: root.settingsOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "settings"; label: "Configuraciones"; onClicked: { root.settingsOpen = !root.settingsOpen; root.powerOpen = false } }
+                Pill { anchors.horizontalCenter: parent.horizontalCenter; label: "Cerrar menú"; onClicked: root.isOpen = false }
             }
         }
     }
