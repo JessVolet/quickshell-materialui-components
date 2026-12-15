@@ -32,6 +32,8 @@ PanelWindow {
     function viewportGeometry() {
         return JSON.stringify({ x: viewportX, y: viewportY, width: viewportWidth, height: viewportHeight, units: "logical", output: screen ? screen.name : "default" })
     }
+    Connections { target: Theme; function onFrameOpacityChanged() { cutout.requestPaint() } }
+    Timer { id: appearanceSave; interval: 500; onTriggered: Theme.save() }
     onViewportXChanged: cutout.requestPaint()
     onViewportYChanged: cutout.requestPaint()
     onViewportWidthChanged: { cutout.requestPaint(); if (isOpen) geometryLog.restart() }
@@ -99,6 +101,7 @@ PanelWindow {
         width: Math.max(0, Math.ceil(root.width - x)); height: root.height
         Region { x: Math.round(content.x + 24); y: Math.round(content.y + canvas.height - 88); width: Math.ceil(statusBar.width); height: 64 }
         Region { x: Math.round(content.x + settingsPopup.x); y: Math.round(content.y + settingsPopup.y); width: root.settingsOpen ? Math.ceil(settingsPopup.width) : 0; height: root.settingsOpen ? Math.ceil(settingsPopup.height) : 0 }
+        Region { x: Math.round(content.x + powerCard.x); y: Math.round(content.y + powerCard.y); width: root.powerOpen ? Math.ceil(powerCard.width) : 0; height: root.powerOpen ? Math.ceil(powerCard.height) : 0 }
         Region { x: Math.round(content.x + displayConfigPanel.x); y: Math.round(content.y + displayConfigPanel.y); width: root.settingsOpen && root.displayConfigOpen ? Math.ceil(displayConfigPanel.width) : 0; height: root.settingsOpen && root.displayConfigOpen ? Math.ceil(displayConfigPanel.height) : 0 }
     }
     visible: isOpen || closeDelay.running
@@ -112,6 +115,7 @@ PanelWindow {
             geometryLog.restart()
             if (!vinputWatch.running) vinputWatch.running = true
         } else {
+            if (appearanceSave.running) { appearanceSave.stop(); Theme.save() }
             vinputWatch.running = false
             settingsOpen = false
             displayConfigOpen = false
@@ -264,7 +268,7 @@ PanelWindow {
             onPaint: {
                 let ctx = getContext("2d")
                 ctx.reset()
-                ctx.fillStyle = "rgba(16, 18, 24, 0.68)"
+                ctx.fillStyle = "rgba(16, 18, 24, " + Math.max(0, Math.min(1, Theme.frameOpacity)) + ")"
                 ctx.fillRect(0, 0, width, height)
                 let x = root.viewportX, y = root.viewportY
                 let w = root.viewportWidth, h = root.viewportHeight
@@ -333,9 +337,14 @@ PanelWindow {
                     Behavior on radius { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
                     Behavior on color { ColorAnimation { duration: 320 } }
                     MouseArea { anchors.fill: parent }
-                    ColumnLayout {
+                    ScrollView {
+                        id: settingsScroll
+                        anchors.fill: parent; anchors.margins: 24
+                        clip: true
+                        contentWidth: availableWidth
+                        ColumnLayout {
                         id: settingsColumn
-                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 24 }
+                        width: settingsScroll.availableWidth
                         spacing: 12
                         RowLayout { Layout.fillWidth: true
                             Text { Layout.fillWidth: true; text: "Configuraciones"; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 22; font.bold: true }
@@ -344,12 +353,12 @@ PanelWindow {
                         Text { text: "CONTROLES"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
                         QsSlider { enabled: root.brightnessAvailable; opacity: enabled ? 1 : 0.45; iconOn: "☀"; iconOff: "☀"; value: root.brightness; onSliderMoved: v => { root.brightness = Math.max(1, v); Quickshell.execDetached(["brightnessctl", "set", Math.round(root.brightness) + "%"]) } }
                         QsSlider { iconOn: "♪"; iconOff: "♪"; value: root.volume; onSliderMoved: v => { root.volume = v; Quickshell.execDetached(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", Math.round(v) + "%"]) } }
+                        Text { text: "MONITOR"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
                         RowLayout { Layout.fillWidth: true
                             Text { Layout.fillWidth: true; text: monitorPair.running ? "Emparejando…" : root.monitorState; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 12 }
-                            Pill { enabled: !monitorPair.running && !controller.stream.running; opacity: enabled ? 1 : 0.45; label: "Emparejar monitor"; onClicked: { root.errorText = ""; monitorPair.running = true } }
-                            Pill { label: "Pantalla"; onClicked: root.loadDisplayConfig() }
+                            Pill { icon: "link"; enabled: !monitorPair.running && !controller.stream.running; opacity: enabled ? 1 : 0.45; label: "Emparejar"; onClicked: { root.errorText = ""; monitorPair.running = true } }
+                            Pill { icon: "tune"; label: "Pantalla"; onClicked: root.loadDisplayConfig() }
                         }
-                        RowLayout { Pill { label: "Elegir fondo"; onClicked: wallpaperPicker.open() } Pill { label: "Restablecer fondo"; onClicked: { Theme.wallpaperPath = ""; Theme.save() } } }
                         Text { text: "APARIENCIA"; color: ColorService.textSecondary; font.family: Theme.fontMain; font.pixelSize: 11; font.letterSpacing: 1.2; font.bold: true }
                         RowLayout { Layout.fillWidth: true
                             Text { text: "Tema oscuro"; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 13; Layout.fillWidth: true }
@@ -357,6 +366,12 @@ PanelWindow {
                             Item { Layout.preferredWidth: 8 }
                             Pill { label: "A−"; onClicked: { Theme.uiScale = Math.max(0.75, Math.round((Theme.uiScale - 0.1) * 10) / 10); Theme.save() } }
                             Pill { label: "A+"; onClicked: { Theme.uiScale = Math.min(1.4, Math.round((Theme.uiScale + 0.1) * 10) / 10); Theme.save() } }
+                        }
+                        Text { text: "Opacidad del marco  " + Math.round(Theme.frameOpacity * 100) + "%"; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 13 }
+                        QsSlider { iconOn: "◐"; iconOff: "◐"; value: Math.round(Theme.frameOpacity * 100); onSliderMoved: v => { Theme.frameOpacity = Math.max(0, Math.min(1, v / 100)); appearanceSave.restart() } }
+                        RowLayout { Layout.fillWidth: true
+                            Pill { icon: "image"; label: "Elegir fondo"; onClicked: wallpaperPicker.open() }
+                            Pill { icon: "restart_alt"; label: "Restablecer"; onClicked: { Theme.wallpaperPath = ""; Theme.save() } }
                         }
                         RowLayout { Layout.fillWidth: true
                             Text { text: "Color"; color: ColorService.textPrimary; font.family: Theme.fontMain }
@@ -376,7 +391,8 @@ PanelWindow {
                             Text { visible: root.nightAvailable; text: "Luz nocturna"; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 13 }
                             M3Switch { visible: root.nightAvailable; checked: root.nightOn; onToggled: { if (root.nightOn) Quickshell.execDetached(["pkill", "-x", "wlsunset"]); else Quickshell.execDetached(["wlsunset", "-t", "4500", "-T", "6500"]); root.nightOn = !root.nightOn } }
                             Item { Layout.fillWidth: true }
-                            Pill { label: "Terminal"; onClicked: Quickshell.execDetached(["foot"]) }
+                            Pill { icon: "terminal"; label: "Terminal"; onClicked: Quickshell.execDetached(["foot"]) }
+                        }
                         }
                     }
                 }
@@ -421,6 +437,36 @@ PanelWindow {
                 }
                 Text { anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 24; bottomMargin: 100 } visible: root.errorText !== ""; text: root.errorText; wrapMode: Text.Wrap; color: ColorService.danger; font.family: Theme.fontMain }
             }
+            Rectangle {
+                id: powerCard
+                x: canvas.width - width - 16
+                y: Math.max(0, Math.min(content.height - height, powerButton.mapToItem(content, 0, powerButton.height / 2).y - height / 2))
+                width: root.powerOpen ? 230 : 104
+                height: root.powerOpen ? powerActions.implicitHeight + 24 : 104
+                radius: root.powerOpen ? 26 : 32
+                color: ColorService.bgBase
+                border.width: 1; border.color: ColorService.outline
+                opacity: root.powerOpen ? 1 : 0
+                visible: opacity > 0
+                enabled: root.powerOpen
+                clip: true
+                transformOrigin: Item.Right
+                scale: root.powerOpen ? 1 : 0.86
+                Behavior on width { NumberAnimation { duration: 280; easing.type: Easing.OutExpo } }
+                Behavior on height { NumberAnimation { duration: 280; easing.type: Easing.OutExpo } }
+                Behavior on opacity { NumberAnimation { duration: 200 } }
+                Behavior on scale { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+                MouseArea { anchors.fill: parent }
+                Column {
+                    id: powerActions
+                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 12 }
+                    spacing: 6
+                    ActionRow { icon: "link_off"; label: "Desconectar VInput"; onClicked: { root.errorText = ""; root.disconnectClient(); root.powerOpen = false } }
+                    ActionRow { icon: "restart_alt"; label: "Reiniciar"; onClicked: Quickshell.execDetached(["systemctl", "reboot"]) }
+                    ActionRow { icon: "power_settings_new"; label: "Apagar"; onClicked: Quickshell.execDetached(["systemctl", "poweroff"]) }
+                    ActionRow { icon: "bedtime"; label: "Suspender"; onClicked: Quickshell.execDetached(["systemctl", "suspend"]) }
+                }
+            }
             Column {
                 move: Transition { NumberAnimation { properties: "y"; duration: 320; easing.type: Easing.OutExpo } }
                 anchors { left: canvas.right; right: parent.right; verticalCenter: parent.verticalCenter }
@@ -428,39 +474,40 @@ PanelWindow {
                 Fab { anchors.horizontalCenter: parent.horizontalCenter; active: root.vinputConnected; icon: root.vinputPaused ? "link" : "link_off"; label: !root.vinputAvailable ? "Iniciar cliente" : (root.vinputPaused ? "Reanudar" : "Pausar"); enabled: !vinputToggle.running && !clientStart.running && !serviceCheck.running; onClicked: { root.errorText = ""; if (root.vinputAvailable) vinputToggle.running = true; else serviceCheck.running = true } }
                 Fab { anchors.horizontalCenter: parent.horizontalCenter; active: controller.stream.running; enabled: !root.monitorStopping && !monitorPair.running; icon: "desktop_windows"; label: root.monitorStopping ? "Cerrando…" : (controller.stream.running ? "Detener monitor" : "Monitor"); onClicked: { root.errorText = ""; if (controller.stream.running) { root.controller.stopStream() } else { controller.stream.running = true; root.controller.hudOpen = false } } }
                 Fab { id: powerButton; active: root.powerOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "power_settings_new"; label: "Power"; onClicked: { root.powerOpen = !root.powerOpen; root.settingsOpen = false } }
-                Rectangle {
-                    id: powerCard
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: root.powerOpen ? Math.min(parent.width - 8, 190) : root.buttonSize
-                    height: root.powerOpen ? powerActions.implicitHeight + 24 : 0
-                    radius: root.powerOpen ? 24 : 32
-                    color: root.powerOpen ? ColorService.bgElevated : ColorService.accentDim
-                    opacity: root.powerOpen ? 1 : 0; visible: height > 0; clip: true
-                    Behavior on width { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
-                    Behavior on height { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
-                    Behavior on radius { NumberAnimation { duration: 320; easing.type: Easing.OutExpo } }
-                    Behavior on color { ColorAnimation { duration: 320 } }
-                    Behavior on opacity { NumberAnimation { duration: 220 } }
-                    Column {
-                        id: powerActions; anchors.centerIn: parent; spacing: 4
-                        Pill { label: "Desconectar VInput"; onClicked: { root.errorText = ""; root.disconnectClient(); root.powerOpen = false } }
-                        Pill { label: "Restart"; onClicked: Quickshell.execDetached(["systemctl", "reboot"]) }
-                        Pill { label: "Power off"; onClicked: Quickshell.execDetached(["systemctl", "poweroff"]) }
-                        Pill { label: "Suspend"; onClicked: Quickshell.execDetached(["systemctl", "suspend"]) }
-                    }
-                }
                 Fab { id: settingsButton; active: root.settingsOpen; anchors.horizontalCenter: parent.horizontalCenter; icon: "settings"; label: "Configuraciones"; onClicked: { root.settingsOpen = !root.settingsOpen; root.powerOpen = false } }
                 Pill { anchors.horizontalCenter: parent.horizontalCenter; label: "Cerrar menú"; onClicked: root.controller.hudOpen = false }
             }
         }
     }
-    component Pill: Rectangle {
+    component ActionRow: Rectangle {
+        id: action
+        property string icon: ""
         property string label: ""
         signal clicked()
-        implicitWidth: pillText.implicitWidth + 24; implicitHeight: 40; radius: 20; color: pillArea.containsMouse ? ColorService.bgHover : ColorService.accentDim
+        width: parent.width; height: 44; radius: 14
+        color: actionMouse.containsMouse ? ColorService.bgHover : ColorService.bgElevated
+        Behavior on color { ColorAnimation { duration: 140 } }
+        Row {
+            anchors { left: parent.left; verticalCenter: parent.verticalCenter; leftMargin: 12 } spacing: 12
+            Image { width: 20; height: 20; source: "../assets/icons/" + action.icon + ".svg"; sourceSize.width: 40; sourceSize.height: 40 }
+            Text { text: action.label; color: ColorService.textPrimary; font.family: Theme.fontMain; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+        }
+        MouseArea { id: actionMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: action.clicked() }
+    }
+    component Pill: Rectangle {
+        id: pill
+        property string label: ""
+        property string icon: ""
+        signal clicked()
+        implicitWidth: pillContents.implicitWidth + 24; implicitHeight: 40; radius: 20
+        color: pillArea.containsMouse ? ColorService.bgHover : ColorService.accentDim
         Behavior on color { ColorAnimation { duration: 160 } }
-        Text { id: pillText; anchors.centerIn: parent; text: parent.label; color: ColorService.accentOnDim; font.family: Theme.fontMain; font.pixelSize: 12 }
-        MouseArea { id: pillArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: parent.clicked() }
+        Row {
+            id: pillContents; anchors.centerIn: parent; spacing: 7
+            Image { visible: pill.icon !== ""; width: visible ? 16 : 0; height: 16; anchors.verticalCenter: parent.verticalCenter; source: visible ? "../assets/icons/" + pill.icon + ".svg" : ""; sourceSize.width: 32; sourceSize.height: 32 }
+            Text { text: pill.label; color: ColorService.accentOnDim; font.family: Theme.fontMain; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+        }
+        MouseArea { id: pillArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pill.clicked() }
     }
     component Fab: Item {
         id: fab

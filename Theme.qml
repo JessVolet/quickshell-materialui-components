@@ -28,6 +28,7 @@ Item {
             property string colorMode: "dark"
             property string accentColor: "matugen"
             property string wallpaperPath: ""
+            property real frameOpacity: 0.68
         }
     }
 
@@ -35,6 +36,7 @@ Item {
     property alias fontIcon: themeAdapter.fontIcon
     property alias uiScale: themeAdapter.uiScale
 
+    property alias frameOpacity: themeAdapter.frameOpacity
     property alias wallpaperPath: themeAdapter.wallpaperPath
     property alias colorMode: themeAdapter.colorMode
     property alias accentColor: themeAdapter.accentColor
